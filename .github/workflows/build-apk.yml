@@ -1,0 +1,63 @@
+# 字幕読み上げ改造版: 上流v0.4.8へ変更ファイルを上書きしてデバッグAPKをビルドする
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout changed files
+        uses: actions/checkout@v4
+        with:
+          path: overlay
+      - name: Checkout upstream v0.4.8
+        uses: actions/checkout@v4
+        with:
+          repository: ciddwd/overlay-translator
+          ref: v0.4.8
+          submodules: recursive
+          path: src
+      - name: Apply changed files
+        run: |
+          cp -r overlay/app/. src/app/
+          cp overlay/README-subtitle.md src/README-subtitle.md
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Generate Gradle wrapper jar
+        working-directory: src
+        run: gradle wrapper --gradle-version 8.10.2 --distribution-type bin
+      - name: Stub local.properties
+        working-directory: src
+        run: |
+          if [ ! -f local.properties ]; then
+            echo "sdk.dir=$ANDROID_HOME" > local.properties
+          fi
+      - name: Build debug APK
+        working-directory: src
+        run: ./gradlew --no-daemon :app:assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: overlay-translator-subtitle-apk
+          path: src/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Run unit tests
+        working-directory: src
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+      - name: Upload test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report
+          path: src/app/build/reports/tests/
+          if-no-files-found: ignore
