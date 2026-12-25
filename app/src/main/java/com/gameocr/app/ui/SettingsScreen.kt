@@ -10524,6 +10524,7 @@ private class SubtitleReadAloudSectionState(
 )
 
 // ［新規］字幕読み上げ節。SettingsScreen本体から抽出し、ラムダ捕捉レジスタを減らす。
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubtitleReadAloudSection(state: SubtitleReadAloudSectionState) {
         SectionCard(title = "字幕読み上げ") {
