@@ -3765,6 +3765,20 @@ fun SettingsScreen(
         return
     }
 
+    // ［新規］字幕読み上げ節の状態を1オブジェクトにまとめる（Dexレジスタ予算対策）
+    val subtitleSectionState = SubtitleReadAloudSectionState(
+        enabled = subtitleReadAloudEnabled,
+        onEnabledChange = { subtitleReadAloudEnabled = it },
+        ttsSpeed = ttsSpeed,
+        onTtsSpeedChange = { ttsSpeed = it },
+        catchUpMaxSpeed = subtitleCatchUpMaxSpeed,
+        onCatchUpMaxSpeedChange = { subtitleCatchUpMaxSpeed = it },
+        stableDurationMs = loopTextStableDurationMs,
+        onStableDurationMsChange = { loopTextStableDurationMs = it },
+        regionMode = loopTextRegionMode,
+        onRegionModeChange = { loopTextRegionMode = it },
+    )
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -3918,80 +3932,9 @@ fun SettingsScreen(
                 }
             }
 
-            // ［新規］字幕読み上げ
+            // ［新規］字幕読み上げ（別Composableへ抽出済み）
             item(key = "subtitle_read_aloud") {
-                SectionCard(title = "字幕読み上げ") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SwitchRow(
-                            label = "字幕読み上げ（翻訳せず原文を読み上げる）",
-                            checked = subtitleReadAloudEnabled,
-                        ) { subtitleReadAloudEnabled = it }
-                        Text(
-                            "通常速度: ${"%.2f".format(ttsSpeed)}倍速",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        Slider(
-                            value = ttsSpeed.coerceIn(0.25f, 4.0f),
-                            onValueChange = { ttsSpeed = it },
-                            valueRange = 0.25f..4.0f,
-                            steps = 74, // ［新規］0.05刻み（1.7倍速に戻せる）
-                        )
-                        Text(
-                            "追いつき上限: ${"%.2f".format(subtitleCatchUpMaxSpeed)}倍速",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        Slider(
-                            value = subtitleCatchUpMaxSpeed.coerceIn(0.25f, 4.0f),
-                            onValueChange = { subtitleCatchUpMaxSpeed = it },
-                            valueRange = 0.25f..4.0f,
-                            steps = 74, // ［新規］0.05刻み（1.7倍速に戻せる）
-                        )
-                        Text(
-                            stringResource(
-                                R.string.settings_loop_text_stable_duration_format,
-                                loopTextStableDurationMs,
-                            ),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        Slider(
-                            value = loopTextStableDurationMs.toFloat(),
-                            onValueChange = {
-                                loopTextStableDurationMs =
-                                    ((it / 100f).roundToInt() * 100L).coerceIn(
-                                        LoopFrameStabilityPolicy.MIN_STABLE_DURATION_MS,
-                                        LoopFrameStabilityPolicy.MAX_STABLE_DURATION_MS,
-                                    )
-                            },
-                            valueRange = LoopFrameStabilityPolicy.MIN_STABLE_DURATION_MS.toFloat()..
-                                LoopFrameStabilityPolicy.MAX_STABLE_DURATION_MS.toFloat(),
-                            steps = 18,
-                        )
-                        Text(
-                            stringResource(R.string.settings_loop_text_region_mode_label),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            EngineChip(
-                                loopTextRegionMode,
-                                LoopTextRegionMode.AUTO,
-                                stringResource(R.string.settings_loop_text_region_auto),
-                            ) { loopTextRegionMode = it }
-                            EngineChip(
-                                loopTextRegionMode,
-                                LoopTextRegionMode.LOWER_SCREEN_FIRST,
-                                stringResource(R.string.settings_loop_text_region_lower),
-                            ) { loopTextRegionMode = it }
-                            EngineChip(
-                                loopTextRegionMode,
-                                LoopTextRegionMode.ANYWHERE,
-                                stringResource(R.string.settings_loop_text_region_anywhere),
-                            ) { loopTextRegionMode = it }
-                        }
-                    }
-                }
+                SubtitleReadAloudSection(subtitleSectionState)
             }
 
             item(key = SectionKeys.PRESETS) {
@@ -10564,6 +10507,99 @@ internal fun overlayFontDeleteTipAckLabel(
     baseLabel: String,
     countdown: Int
 ): String = if (countdown > 0) "($countdown) $baseLabel" else baseLabel
+
+// ［新規］字幕読み上げ節の状態。SettingsScreenのラムダ捕捉を1オブジェクトにまとめ、
+// Dexレジスタ予算（SettingsScreenDexBudgetTest）への圧迫を減らす。
+private class SubtitleReadAloudSectionState(
+    val enabled: Boolean,
+    val onEnabledChange: (Boolean) -> Unit,
+    val ttsSpeed: Float,
+    val onTtsSpeedChange: (Float) -> Unit,
+    val catchUpMaxSpeed: Float,
+    val onCatchUpMaxSpeedChange: (Float) -> Unit,
+    val stableDurationMs: Long,
+    val onStableDurationMsChange: (Long) -> Unit,
+    val regionMode: LoopTextRegionMode,
+    val onRegionModeChange: (LoopTextRegionMode) -> Unit,
+)
+
+// ［新規］字幕読み上げ節。SettingsScreen本体から抽出し、ラムダ捕捉レジスタを減らす。
+@Composable
+private fun SubtitleReadAloudSection(state: SubtitleReadAloudSectionState) {
+        SectionCard(title = "字幕読み上げ") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SwitchRow(
+                    label = "字幕読み上げ（翻訳せず原文を読み上げる）",
+                    checked = state.enabled,
+                ) { state.onEnabledChange(it) }
+                Text(
+                    "通常速度: ${"%.2f".format(state.ttsSpeed)}倍速",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Slider(
+                    value = state.ttsSpeed.coerceIn(0.25f, 4.0f),
+                    onValueChange = { state.onTtsSpeedChange(it) },
+                    valueRange = 0.25f..4.0f,
+                    steps = 74, // ［新規］0.05刻み（1.7倍速に戻せる）
+                )
+                Text(
+                    "追いつき上限: ${"%.2f".format(state.catchUpMaxSpeed)}倍速",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Slider(
+                    value = state.catchUpMaxSpeed.coerceIn(0.25f, 4.0f),
+                    onValueChange = { state.onCatchUpMaxSpeedChange(it) },
+                    valueRange = 0.25f..4.0f,
+                    steps = 74, // ［新規］0.05刻み（1.7倍速に戻せる）
+                )
+                Text(
+                    stringResource(
+                        R.string.settings_loop_text_stable_duration_format,
+                        state.stableDurationMs,
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Slider(
+                    value = state.stableDurationMs.toFloat(),
+                    onValueChange = {
+                        state.onStableDurationMsChange(
+                            ((it / 100f).roundToInt() * 100L).coerceIn(
+                                LoopFrameStabilityPolicy.MIN_STABLE_DURATION_MS,
+                                LoopFrameStabilityPolicy.MAX_STABLE_DURATION_MS,
+                            )
+                            )
+                    },
+                    valueRange = LoopFrameStabilityPolicy.MIN_STABLE_DURATION_MS.toFloat()..
+                        LoopFrameStabilityPolicy.MAX_STABLE_DURATION_MS.toFloat(),
+                    steps = 18,
+                )
+                Text(
+                    stringResource(R.string.settings_loop_text_region_mode_label),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    EngineChip(
+                        state.regionMode,
+                        LoopTextRegionMode.AUTO,
+                        stringResource(R.string.settings_loop_text_region_auto),
+                    ) { state.onRegionModeChange(it) }
+                    EngineChip(
+                        state.regionMode,
+                        LoopTextRegionMode.LOWER_SCREEN_FIRST,
+                        stringResource(R.string.settings_loop_text_region_lower),
+                    ) { state.onRegionModeChange(it) }
+                    EngineChip(
+                        state.regionMode,
+                        LoopTextRegionMode.ANYWHERE,
+                        stringResource(R.string.settings_loop_text_region_anywhere),
+                    ) { state.onRegionModeChange(it) }
+                }
+            }
+        }
+}
 
 // ［新規］字幕モードで使わない節を薄く表示し、操作を受け付けない
 @Composable

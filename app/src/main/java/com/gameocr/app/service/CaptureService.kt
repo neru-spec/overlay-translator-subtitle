@@ -423,7 +423,7 @@ class CaptureService : Service() {
     private var performanceOverlayCollectJob: Job? = null
     @Volatile private var loopMode: Boolean = false
     // ［新規］字幕読み上げ待ち行列（FIFO・途中で切らない）
-    private data class SubtitleQueueItem(val text: String, val settings: Settings, val behindAtArrival: Int)
+    private data class SubtitleQueueItem(val text: String, val settings: Settings) // ［新規］速度は開始時点の残り件数で決める
     private val subtitleQueue = ArrayDeque<SubtitleQueueItem>()
     private val subtitleQueueLock = Any()
     private var subtitleWorkerJob: Job? = null
@@ -431,7 +431,6 @@ class CaptureService : Service() {
     private var subtitleGeneration = 0L
     private var subtitleCurrentText: String? = null
     private var subtitlePaused = false
-    private var subtitleBehindCount = 0
     private var subtitleSkipCounter = 0L // ［新規］
     private var subtitleLastCompletedText: String? = null // ［新規］同じ字幕の再読防止
     private val loopCaptureFeedback = LoopCaptureFeedbackPolicy()
@@ -2131,16 +2130,30 @@ class CaptureService : Service() {
     // ［新規］字幕読み上げ: 到着順に待ち行列へ入れ、1件ずつ最後まで読む
     private fun enqueueSubtitleReadAloud(text: String, settings: Settings) {
         val clean = text.trim()
-        if (clean.isEmpty()) return
         synchronized(subtitleQueueLock) {
-            if (clean == subtitleCurrentText || clean == subtitleQueue.lastOrNull()?.text || clean == subtitleLastCompletedText) return // ［新規］
-            if (subtitleCurrentText != null || subtitleQueue.isNotEmpty()) {
-                subtitleBehindCount++
-            }
-            subtitleQueue.addLast(SubtitleQueueItem(clean, settings, subtitleBehindCount)) // ［新規］到着時点の遅れ回数で速度を決める
+            // ［新規］字幕が消えた／別の字幕を観測したら、読み終わった字幕の抑制を解く
+            subtitleLastCompletedText = SubtitleReadAloudPolicy.lastCompletedAfterObservation(
+                subtitleLastCompletedText, clean,
+            )
+            if (!SubtitleReadAloudPolicy.shouldEnqueue(
+                    clean, subtitleCurrentText, subtitleQueue.lastOrNull()?.text, subtitleLastCompletedText,
+                )
+            ) return
+            subtitleQueue.addLast(SubtitleQueueItem(clean, settings))
+            // ［新規］上限到達時は最古の待ち字幕から捨てる（読み上げ中は捨てない）
+            SubtitleReadAloudPolicy.trimQueueToCap(subtitleQueue)
         }
         ensureSubtitleWorker()
         updateSubtitleBar()
+    }
+
+    // ［新規］字幕が画面から消えた観測。同じ字幕の再出現を読み直せるようにする
+    private fun noteSubtitleDisappeared() {
+        synchronized(subtitleQueueLock) {
+            subtitleLastCompletedText = SubtitleReadAloudPolicy.lastCompletedAfterObservation(
+                subtitleLastCompletedText, null,
+            )
+        }
     }
 
     private fun ensureSubtitleWorker() {
@@ -2162,20 +2175,18 @@ class CaptureService : Service() {
                 val next = subtitleQueue.removeFirstOrNull()
                 if (next == null) {
                     subtitleCurrentText = null
-                    subtitleBehindCount = 0
                     subtitlePaused = false
                     mainScope.launch { overlay?.hideSubtitleBar() }
                     return
                 }
                 item = next
                 subtitleCurrentText = next.text
-                val normal = next.settings.ttsSpeed
-                val max = next.settings.subtitleCatchUpMaxSpeed.coerceAtLeast(normal)
-                speed = when {
-                    next.behindAtArrival >= 2 -> max
-                    next.behindAtArrival == 1 -> (normal + max) / 2f
-                    else -> normal
-                }
+                // ［新規］残り待ち件数で速度を決め、キューが減るにつれて段階的に戻す
+                speed = SubtitleReadAloudPolicy.speedFor(
+                    normalSpeed = next.settings.ttsSpeed,
+                    maxSpeed = next.settings.subtitleCatchUpMaxSpeed,
+                    remainingQueueSize = subtitleQueue.size,
+                )
             }
             updateSubtitleBar()
             // ［新規］発話直前の全停止・一時停止を取りこぼさない
@@ -2276,7 +2287,6 @@ class CaptureService : Service() {
             subtitleQueue.clear()
             subtitleCurrentText = null
             subtitlePaused = false
-            subtitleBehindCount = 0
             subtitleLastCompletedText = null // ［新規］全停止後は同じ字幕も読み直せる
             active
         }
@@ -2891,6 +2901,7 @@ class CaptureService : Service() {
     ) {
         val normalizedText = LoopFrameChangePolicy.normalizeOcrText(blocks.map { it.text })
         if (blocks.isEmpty() || normalizedText.isEmpty()) {
+            if (settings.subtitleReadAloudEnabled) noteSubtitleDisappeared() // ［新規］
             logVerticalDiag(diagId, "stop: no OCR blocks source=$source")
             return
         }
@@ -2954,17 +2965,22 @@ class CaptureService : Service() {
             settings.ocrRedBoxModeEnabled,
             settings.ocrRedBoxShowTranslation,
         )
+        // ［新規］字幕読み上げ分岐: レッドボックス設定より優先し、保存値によらず翻訳を呼ばない（保存値は書き換えない）
+        if (settings.subtitleReadAloudEnabled) {
+            // ［新規］画面下部帯のブロックだけを読む（字幕以外の文字の混入防止）
+            val screenHeight = resources.displayMetrics.heightPixels
+            val subtitleText = blocks.filter { block ->
+                val box = block.boundingBox
+                SubtitleReadAloudPolicy.isInLowerBand((box.top + box.bottom) / 2f, screenHeight)
+            }.joinToString(" ") { it.text.trim() }.trim()
+            enqueueSubtitleReadAloud(subtitleText, settings)
+            markLoopResultVisible(diagId)
+            return
+        }
         if (redBoxActive && !debugShouldTranslate) {
             withContext(Dispatchers.Main) {
                 overlay?.showBlocks(blocks.map { it to "" }, renderOrientation, diagnosticId = diagId)
             }
-            markLoopResultVisible(diagId)
-            return
-        }
-        // ［新規］字幕読み上げ分岐: 字幕モードONなら保存値によらず翻訳を呼ばない（保存値は書き換えない）
-        if (settings.subtitleReadAloudEnabled) {
-            val subtitleText = blocks.joinToString(" ") { it.text.trim() }.trim()
-            enqueueSubtitleReadAloud(subtitleText, settings)
             markLoopResultVisible(diagId)
             return
         }
@@ -4139,6 +4155,7 @@ class CaptureService : Service() {
             }
             val normalizedLoopOcrText = LoopFrameChangePolicy.normalizeOcrText(blocks.map { it.text })
             if (blocks.isEmpty()) {
+                if (settings.subtitleReadAloudEnabled) noteSubtitleDisappeared() // ［新規］
                 workBitmap.recycle()
                 val emptyStability = LoopFrameStabilityPolicy.afterOcr(
                     state = loopFrameStabilityState,
@@ -4353,25 +4370,15 @@ class CaptureService : Service() {
 
             // ［新規］字幕読み上げ分岐（品質判定・安定判定・重複抑制の後、翻訳描画の前）
             if (settings.subtitleReadAloudEnabled) {
-                val roi = selectLoopTextRoi(blocks, workBitmap, settings.loopTextRegionMode)
-                val subtitleBlocks = if (roi != null && settings.loopTranslateRegionOnly) {
-                    blocks.filter { block ->
-                        val box = block.boundingBox
-                        LoopTextRoiPolicy.containsCenter(
-                            roi = roi,
-                            candidate = LoopTextRect(box.left, box.top, box.right, box.bottom),
-                        )
-                    }
-                } else if (
-                    settings.loopTextRegionMode ==
-                    com.gameocr.app.data.LoopTextRegionMode.LOWER_SCREEN_FIRST
-                ) {
-                    // ［新規］ROIが取れない場合も画面下半分だけを読む（ブラウザUI誤読防止）
-                    blocks.filter { block ->
-                        val box = block.boundingBox
-                        (box.top + box.bottom) / 2 >= workBitmap.height * 0.55f
-                    }
-                } else blocks
+                // ［新規］字幕モードでは常に画面下部帯のブロックだけを読む。
+                // 全体フォールバックでタイトル・コメント等の字幕以外の文字を混入させない。
+                // 下部以外に字幕がある動画は対象外。
+                val subtitleBlocks = blocks.filter { block ->
+                    val box = block.boundingBox
+                    SubtitleReadAloudPolicy.isInLowerBand(
+                        (box.top + box.bottom) / 2f, workBitmap.height,
+                    )
+                }
                 enqueueSubtitleReadAloud(
                     subtitleBlocks.joinToString(" ") { it.text.trim() },
                     settings,
