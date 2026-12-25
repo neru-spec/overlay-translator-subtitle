@@ -1526,6 +1526,7 @@ private fun SummaryPage(
             style = MaterialTheme.typography.bodyMedium,
         )
     }
+    } // ［新規］字幕モードでは従来の確認行を出さない
 }
 
 @Composable
@@ -1780,4 +1781,3 @@ private fun canContinue(
     OnboardingStep.CLOUD_CONFIG -> OnboardingPolicy.cloudConfigError(draft) == null
     else -> true
 }
-    } // ［新規］字幕モードでは従来の確認行を出さない
